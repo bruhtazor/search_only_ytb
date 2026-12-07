@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- viewport-fit=cover lets the page draw under the iPhone notch and home bar.
+     The CSS below pads with env(safe-area-inset-*) so nothing ends up hidden. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Search</title>
+<meta name="description" content="Search-only YouTube client: no feed, no recommendations, no Shorts, no comments.">
+
+<!-- "Add to Home Screen" settings. iOS reads the apple-* tags; the manifest
+     covers the rest. "default" keeps dark status-bar text on the light theme;
+     iOS colours the bar using theme-color. -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Search">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-180.png">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#f2f2f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161616" media="(prefers-color-scheme: dark)">
+
+<!-- YouTube's embedded player refuses to play ("Error 153") when the page sends
+     no Referer header, and the API key's website restriction checks it too.
+     This is the browser default; it is written out so nothing overrides it. -->
+<meta name="referrer" content="strict-origin-when-cross-origin">
+
+<style>
+  /* ---------- Colours: shades of grey only, light and dark ---------- */
+  :root {
+    color-scheme: light dark;
+    --bg: #f2f2f2;
+    --surface: #e6e6e6;
+    --surface-strong: #d9d9d9;
+    --text: #222222;
+    --muted: #6f6f6f;
+    --faint: #999999;
+    --border: #d2d2d2;
+    /* Space taken by the notch / home bar (0 on devices without them). */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --footer-h: 44px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161616;
+      --surface: #222222;
+      --surface-strong: #2c2c2c;
+      --text: #dadada;
+      --muted: #8c8c8c;
+      --faint: #626262;
+      --border: #2e2e2e;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%;          /* stop iOS enlarging text in landscape */
+    -webkit-tap-highlight-color: transparent; /* no grey flash on tap */
+    min-height: 100vh;
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+  }
+  body.playing { overflow: hidden; }
+  button {
+    font: inherit; color: inherit; background: none; border: 0; padding: 0;
+    cursor: pointer;
+    touch-action: manipulation; /* no double-tap-to-zoom delay on taps */
+  }
+  :focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
+
+  /* ---------- Search bar ----------
+     One search bar for both states. The <body> class decides where it sits:
+     body.home -> centred lower on the screen; otherwise -> stuck to the top. */
+  .top {
+    position: sticky; top: 0; z-index: 10;
+    background: var(--bg);
+    padding: calc(var(--safe-top) + 10px) 16px 10px;
+    transition: padding-top 0.25s ease;
+  }
+  body.home .top { position: static; padding-top: calc(var(--safe-top) + 26vh); }
+
+  .search {
+    display: flex; align-items: center; gap: 6px;
+    max-width: 640px; height: 48px; margin: 0 auto;
+    padding: 0 4px 0 16px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    transition: height 0.25s ease;
+  }
+  body.home .search { height: 56px; }
+  .search:focus-within { border-color: var(--muted); }
+  .search > svg { flex: none; width: 20px; height: 20px; color: var(--muted); }
+  .search input {
+    flex: 1; min-width: 0; height: 100%;
+    border: 0; outline: 0; background: transparent; color: var(--text);
+    font-size: 17px; /* must stay >= 16px, or iOS zooms the page when the box is tapped */
+    -webkit-appearance: none; appearance: none;
+  }
+  .search input::placeholder { color: var(--faint); }
+  .search input::-webkit-search-cancel-button { display: none; } /* we have our own button */
+  .icon-btn {
+    flex: none; width: 44px; height: 44px; border-radius: 50%;
+    display: grid; place-items: center; color: var(--muted);
+  }
+  .icon-btn svg { width: 20px; height: 20px; }
+  body.home #clear { display: none; }
+
+  /* ---------- Home screen: big counter ---------- */
+  .home-info { display: none; text-align: center; margin-top: 36px; padding: 0 16px; }
+  body.home .home-info { display: block; }
+  .big-count {
+    font-size: 64px; font-weight: 200; line-height: 1;
+    color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .big-label { margin-top: 6px; font-size: 14px; color: var(--faint); }
+  .key-form { max-width: 360px; margin: 28px auto 0; }
+  .key-form label { display: block; margin-bottom: 8px; font-size: 14px; color: var(--muted); }
+  .key-row { display: flex; gap: 8px; }
+  .key-row input {
+    flex: 1; min-width: 0; height: 44px; padding: 0 12px;
+    border: 1px solid var(--border); border-radius: 10px; outline: 0;
+    background: var(--surface); color: var(--text);
+    font: 16px ui-monospace, SFMono-Regular, Menlo, monospace; /* 16px: no iOS zoom */
+    -webkit-appearance: none; appearance: none;
+  }
+  .key-row input:focus { border-color: var(--muted); }
+  .key-save { height: 44px; padding: 0 16px; border-radius: 10px; background: var(--surface-strong); font-size: 15px; }
+  .key-link { display: block; margin: 0 auto; font-size: 13px; color: var(--faint); }
+  .today { margin-top: 28px; font-size: 14px; color: var(--faint); }
+  .link-btn {
+    min-height: 44px; padding: 0 14px; border-radius: 10px;
+    font-size: 15px; color: var(--muted);
+  }
+
+  /* ---------- Results ---------- */
+  .results {
+    display: none;
+    max-width: 640px; margin: 0 auto;
+    padding: 4px 12px calc(var(--footer-h) + var(--safe-bottom) + 24px);
+  }
+  body:not(.home) .results { display: block; }
+  .view-title { margin: 8px 4px 4px; font-size: 15px; font-weight: 600; color: var(--muted); }
+  .message { margin: 0; padding: 28px 16px; text-align: center; color: var(--muted); }
+  .list { list-style: none; margin: 0; padding: 0; }
+  .item { display: flex; align-items: center; gap: 2px; }
+  .item-main {
+    flex: 1; min-width: 0;
+    display: flex; align-items: flex-start; gap: 12px;
+    padding: 8px 4px; border-radius: 12px; text-align: left;
+  }
+  .item-main:active { background: var(--surface); }
+  .thumb {
+    position: relative; flex: none;
+    width: 128px; aspect-ratio: 16 / 9;
+    border-radius: 8px; overflow: hidden; background: var(--surface-strong);
+  }
+  .thumb img {
+    display: block; width: 100%; height: 100%; object-fit: cover;
+    /* Thumbnails are designed to grab attention. Greyscale takes the edge off.
+       Delete this line if you want them in colour. */
+    filter: grayscale(1);
+  }
+  .duration {
+    position: absolute; right: 4px; bottom: 4px;
+    padding: 1px 5px; border-radius: 4px;
+    font-size: 12px; font-variant-numeric: tabular-nums;
+    background: rgba(0, 0, 0, 0.65); color: #e8e8e8;
+  }
+  .meta { min-width: 0; display: flex; flex-direction: column; gap: 4px; padding-top: 1px; }
+  .title {
+    font-size: 15px; line-height: 1.3; overflow-wrap: anywhere;
+    /* Cut long titles after 3 lines with an ellipsis. */
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .channel { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .later-btn {
+    flex: none; width: 44px; height: 44px; border-radius: 50%;
+    display: grid; place-items: center; color: var(--faint);
+  }
+  .later-btn svg { width: 20px; height: 20px; }
+  .later-btn[aria-pressed="true"] { color: var(--text); }
+  .more {
+    display: block; margin: 16px auto 0;
+    min-height: 44px; padding: 0 22px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 15px; color: var(--muted);
+  }
+  .more:disabled { opacity: 0.6; }
+
+  /* ---------- Footer with the small counter (results view only) ---------- */
+  .footer {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    display: none; align-items: center; justify-content: space-between;
+    height: calc(var(--footer-h) + var(--safe-bottom));
+    padding: 0 calc(12px + var(--safe-right)) var(--safe-bottom) calc(16px + var(--safe-left));
+    background: var(--bg); border-top: 1px solid var(--border);
+    font-size: 13px; color: var(--faint); font-variant-numeric: tabular-nums;
+  }
+  body:not(.home) .footer { display: flex; }
+  .footer .link-btn { padding: 0 6px; font-size: 13px; color: var(--faint); }
+
+  /* ---------- Video player (covers the whole screen) ---------- */
+  .player {
+    position: fixed; inset: 0; z-index: 50;
+    display: flex; flex-direction: column;
+    background: var(--bg);
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  }
+  .player-bar { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; }
+  .bar-btn { min-height: 44px; padding: 0 14px; border-radius: 999px; font-size: 15px; color: var(--muted); }
+  .player-stage {
+    flex: 1; min-height: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding-bottom: 24px;
+  }
+  .frame { position: relative; width: 100%; max-width: 960px; aspect-ratio: 16 / 9; background: #000; }
+  .frame > * { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .player-meta { width: 100%; max-width: 960px; padding: 14px 16px 0; }
+  .player-title { font-size: 16px; line-height: 1.35; }
+  .player-channel { margin-top: 4px; font-size: 13px; color: var(--muted); }
+  /* Phone turned sideways: give the video all the height, hide the text. */
+  @media (orientation: landscape) and (max-height: 500px) {
+    .player-meta { display: none; }
+    .player-stage { padding-bottom: 6px; }
+    .frame { width: auto; height: 100%; max-width: 100%; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
+</style>
+</head>
+
+<body class="home">
+  <header class="top">
+    <form id="search-form" class="search" role="search" autocomplete="off">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 16.5 21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <!-- type=search + enterkeyhint gives the iPhone keyboard a "Search" key. -->
+      <input id="q" type="search" name="q" placeholder="Search" enterkeyhint="search"
+             autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Search videos">
+      <button id="clear" class="icon-btn" type="button" aria-label="Back to empty search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+    </form>
+  </header>
+
+  <main>
+    <section class="home-info">
+      <div id="big-count" class="big-count">–</div>
+      <div class="big-label">searches left today</div>
+      <!-- Shown on first launch, or after tapping "API key" -->
+      <form id="key-form" class="key-form" autocomplete="off" hidden>
+        <label for="key-input">Paste your YouTube API key. It stays on this device and is never in the code.</label>
+        <div class="key-row">
+          <input id="key-input" type="text" placeholder="AIza…" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <button class="key-save" type="submit">Save</button>
+        </div>
+      </form>
+      <div id="today" class="today"></div>
+      <button id="open-later" class="link-btn" type="button">Watch later</button>
+      <button id="key-link" class="link-btn key-link" type="button">API key</button>
+    </section>
+
+    <section class="results" aria-live="polite">
+      <h2 id="view-title" class="view-title" hidden>Watch later</h2>
+      <ul id="list" class="list"></ul>
+      <p id="message" class="message" hidden></p>
+      <button id="more" class="more" type="button" hidden>Load more</button>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span id="small-count"></span>
+    <button id="footer-later" class="link-btn" type="button">Watch later</button>
+  </footer>
+
+  <div id="player" class="player" role="dialog" aria-modal="true" aria-label="Video" hidden>
+    <div class="player-bar">
+      <button id="save-later" class="bar-btn" type="button">+ Watch later</button>
+      <button id="close-player" class="bar-btn" type="button">Close ✕</button>
+    </div>
+    <div class="player-stage">
+      <div id="frame" class="frame"></div>
+      <div class="player-meta">
+        <div id="player-title" class="player-title"></div>
+        <div id="player-channel" class="player-channel"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+'use strict';
+
+/* =====================================================================
+   CONFIG: the only part you normally need to touch
+   ===================================================================== */
+
+// The YouTube API key is deliberately NOT in this file, so it never appears in
+// the public repo or the page source. On first launch the app asks for it and
+// saves it in this device's localStorage (see getApiKey below).
+
+const PAGE_SIZE = 10;            // results shown per "page" on screen
+const FETCH_SIZE = 50;           // results fetched per API search; 50 is the max and costs the same as 10
+const DAILY_SEARCH_LIMIT = 100;  // Google's default: 100 search calls per day per project
+const QUOTA_TIMEZONE = 'America/Los_Angeles'; // Google resets the quota at midnight Pacific time
+
+// The API has no "this is a Short" flag, so very short videos are hidden instead.
+// Shorts can be up to 3 minutes long: use 181 to hide them all, 0 to hide nothing.
+const MIN_DURATION_SECONDS = 61;
+
+// All your GitHub Pages projects share one origin (you.github.io) and so share
+// one localStorage. This prefix keeps this app's saved data apart.
+const STORE_PREFIX = 'search-only.';
+
+
+/* =====================================================================
+   Small helpers
+   ===================================================================== */
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  q: $('q'), form: $('search-form'), clear: $('clear'),
+  bigCount: $('big-count'), smallCount: $('small-count'), today: $('today'),
+  keyForm: $('key-form'), keyInput: $('key-input'), keyLink: $('key-link'),
+  openLater: $('open-later'), footerLater: $('footer-later'),
+  viewTitle: $('view-title'), list: $('list'), message: $('message'), more: $('more'),
+  player: $('player'), frame: $('frame'), playerTitle: $('player-title'), playerChannel: $('player-channel'),
+  saveLater: $('save-later'), closePlayer: $('close-player'),
+};
+
+const ICONS = {
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  remove: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+};
+
+// Creates an element. Text always goes in through textContent, never innerHTML,
+// so a video title can't inject markup into the page.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// The API key lives only on this device. Only pages served from your own
+// you.github.io address can read it.
+function getApiKey() { return load('apiKey', ''); }
+function setApiKey(key) { save('apiKey', key); }
+const hasKey = () => getApiKey() !== '';
+
+// localStorage wrappers: JSON in and out, and they never throw
+// (storage can be full or disabled, e.g. in private browsing).
+function load(key, fallback) {
+  try {
+    const raw = localStorage.getItem(STORE_PREFIX + key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function save(key, value) {
+  try { localStorage.setItem(STORE_PREFIX + key, JSON.stringify(value)); } catch { /* ignore */ }
+}
+
+// 'YYYY-MM-DD' for a date in a given time zone (undefined = the phone's own).
+// The 'en-CA' locale happens to format dates exactly that way.
+function dayKey(timeZone, date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+
+// The API escapes titles as HTML ("Rock &amp; Roll", "It&#39;s"). Putting the
+// string into a <textarea> decodes the entities without rendering or running
+// anything, because a textarea's content is never parsed as tags.
+const decoder = document.createElement('textarea');
+function decodeHtml(s) {
+  decoder.innerHTML = s || '';
+  return decoder.value;
+}
+
+// ISO 8601 duration from the API ("PT1H2M3S", "P1DT2H", "P0D" for live) -> seconds.
+function parseIsoDuration(iso) {
+  const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(iso || '');
+  if (!m) return null;
+  const [, d, h, min, s] = m.map((x) => Number(x) || 0);
+  return ((d * 24 + h) * 60 + min) * 60 + s;
+}
+
+// seconds -> "4:05" or "1:02:03"
+function formatDuration(sec) {
+  if (sec == null) return '';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = String(sec % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))]);
+}
+
+
+/* =====================================================================
+   Saved data: quota count, today's stats, watch later, search cache
+   ===================================================================== */
+
+// Google doesn't tell an API-key-only client how much quota is left, so the
+// app counts its own search calls. The count is per device: searches made
+// from another device with the same key aren't seen here.
+function getQuota() {
+  const day = dayKey(QUOTA_TIMEZONE);
+  const q = load('quota', null);
+  return q && q.day === day ? q : { day, used: 0 };
+}
+function setQuotaUsed(used) {
+  const q = getQuota();
+  q.used = used;
+  save('quota', q);
+}
+function searchesLeft() {
+  return Math.max(0, DAILY_SEARCH_LIMIT - getQuota().used);
+}
+
+// Local time of the next quota reset (midnight Pacific time). Pacific time is
+// a whole number of hours from UTC, so stepping hour by hour lands on it exactly.
+function quotaResetTime() {
+  const today = dayKey(QUOTA_TIMEZONE);
+  const t = new Date();
+  t.setUTCMinutes(0, 0, 0);
+  for (let i = 0; i < 26; i++) {
+    t.setUTCHours(t.getUTCHours() + 1);
+    if (dayKey(QUOTA_TIMEZONE, t) !== today) {
+      return t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+  }
+  return 'midnight Pacific time';
+}
+
+// Today's searches and videos, by the phone's own calendar day.
+function getStats() {
+  const day = dayKey();
+  const s = load('stats', null);
+  return s && s.day === day ? s : { day, searches: 0, videos: 0 };
+}
+function bumpStat(name) {
+  const s = getStats();
+  s[name] += 1;
+  save('stats', s);
+}
+
+// Watch later: a list of {id, title, channel, thumb, seconds, live}, oldest first.
+function getLater() { return load('later', []); }
+function isLater(id) { return getLater().some((v) => v.id === id); }
+function addLater(video) {
+  const list = getLater();
+  if (!list.some((v) => v.id === video.id)) {
+    list.push(video);
+    save('later', list);
+  }
+}
+function removeLater(id) { save('later', getLater().filter((v) => v.id !== id)); }
+
+// Results of today's searches, keyed by the lower-cased query. Repeating a
+// search (e.g. after closing a video) then costs no quota. Entries from an
+// earlier quota day are dropped whenever a new one is saved.
+function getCachedSearch(key) {
+  const entry = load('cache', {})[key];
+  return entry && entry.day === getQuota().day ? entry : null;
+}
+function putCachedSearch(key, items, nextPageToken) {
+  const day = getQuota().day;
+  const cache = load('cache', {});
+  for (const k of Object.keys(cache)) if (cache[k].day !== day) delete cache[k];
+  cache[key] = { day, items, nextPageToken };
+  save('cache', cache);
+}
+
+
+/* =====================================================================
+   YouTube Data API
+   ===================================================================== */
+
+async function callApi(endpoint, params) {
+  const url = `https://www.googleapis.com/youtube/v3/${endpoint}?` + new URLSearchParams({ ...params, key: getApiKey() });
+  let res;
+  try {
+    res = await fetch(url);
+  } catch {
+    throw new Error('Network error. Are you online?');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    // Google's errors look like { error: { message, errors: [{ reason }] } }
+    const err = new Error((data.error?.message || `HTTP ${res.status}`).replace(/<[^>]*>/g, ''));
+    err.reason = data.error?.errors?.[0]?.reason || '';
+    throw err;
+  }
+  return data;
+}
+
+// One search (counts against the 100/day) plus one videos.list call for the
+// durations (1 unit from the separate 10,000-unit pool, so it costs nothing
+// that matters). Returns { items, nextPageToken }.
+async function fetchResults(query, pageToken) {
+  const params = { part: 'snippet', type: 'video', q: query, maxResults: FETCH_SIZE, videoEmbeddable: 'true' };
+  if (pageToken) params.pageToken = pageToken;
+  const data = await callApi('search', params);
+  setQuotaUsed(getQuota().used + 1);
+
+  let items = (data.items || [])
+    .filter((r) => r.id?.videoId && r.snippet?.liveBroadcastContent !== 'upcoming') // can't watch "upcoming" yet
+    .map((r) => ({
+      id: r.id.videoId,
+      title: decodeHtml(r.snippet.title),
+      channel: decodeHtml(r.snippet.channelTitle),
+      thumb: r.snippet.thumbnails?.medium?.url || r.snippet.thumbnails?.default?.url || '',
+      live: r.snippet.liveBroadcastContent === 'live',
+      seconds: null,
+    }));
+
+  if (items.length) {
+    try {
+      const details = await callApi('videos', { part: 'contentDetails', id: items.map((v) => v.id).join(','), maxResults: 50 });
+      const byId = new Map((details.items || []).map((v) => [v.id, parseIsoDuration(v.contentDetails?.duration)]));
+      for (const v of items) if (byId.has(v.id)) v.seconds = byId.get(v.id);
+      if (MIN_DURATION_SECONDS > 0) {
+        items = items.filter((v) => v.live || v.seconds == null || v.seconds >= MIN_DURATION_SECONDS);
+      }
+    } catch {
+      // Durations are a nice-to-have: show the results without them.
+    }
+  }
+  return { items, nextPageToken: data.nextPageToken || null };
+}
+
+
+/* =====================================================================
+   Screens: home, results, watch later
+   ===================================================================== */
+
+const state = {
+  view: 'home',         // 'home' | 'results' | 'later'
+  query: '',
+  items: [],            // every result fetched for the current query
+  shown: 0,             // how many of those are on screen
+  nextPageToken: null,  // for going past the fetched results (costs a search)
+  runId: 0,             // goes up on every search, so late answers to an old search are ignored
+  editingKey: false,    // true while the "API key" field is open to replace the key
+};
+
+const emptyLaterText = 'Nothing saved. Tap + next to a result to keep it for later.';
+const quotaText = () => `No searches left today. The quota resets at ${quotaResetTime()}.`;
+
+function setView(view) {
+  state.view = view;
+  document.body.classList.toggle('home', view === 'home');
+  els.viewTitle.hidden = view !== 'later';
+  renderCounters();
+}
+
+function renderCounters() {
+  const left = searchesLeft();
+  const stats = getStats();
+  const saved = getLater().length;
+  els.bigCount.textContent = left;
+  els.smallCount.textContent = `${left} searches left`;
+  els.today.textContent = `Today: ${plural(stats.searches, 'search', 'searches')} · ${plural(stats.videos, 'video', 'videos')}`;
+  const laterLabel = saved ? `Watch later (${saved})` : 'Watch later';
+  els.openLater.textContent = laterLabel;
+  els.footerLater.textContent = laterLabel;
+  // Key field: always shown when no key is saved, otherwise only on request.
+  const showKeyForm = !hasKey() || state.editingKey;
+  els.keyForm.hidden = !showKeyForm;
+  els.keyLink.hidden = showKeyForm;
+}
+
+function showMessage(text) {
+  els.message.textContent = text;
+  els.message.hidden = !text;
+}
+
+function showError(err) {
+  if (err.reason === 'quotaExceeded' || err.reason === 'dailyLimitExceeded') {
+    setQuotaUsed(DAILY_SEARCH_LIMIT); // Google knows better than our own count
+    showMessage(quotaText());
+  } else if (/api key/i.test(err.message)) {
+    showMessage(`${err.message} Tap × and then "API key" to replace it.`);
+  } else {
+    showMessage(`Search failed: ${err.message}`);
+  }
+  renderCounters();
+}
+
+function clearList() {
+  els.list.replaceChildren();
+  els.more.hidden = true;
+  showMessage('');
+}
+
+function goHome() {
+  state.runId++; // drop any search still in flight
+  state.query = '';
+  state.items = [];
+  state.shown = 0;
+  state.nextPageToken = null;
+  els.q.value = '';
+  clearList();
+  setView('home');
+  window.scrollTo(0, 0);
+}
+
+async function search(rawQuery) {
+  const query = rawQuery.trim().replace(/\s+/g, ' ');
+  if (!query) { goHome(); return; }
+  if (!hasKey()) { goHome(); els.keyInput.focus(); return; } // the key field is on the home screen
+
+  const runId = ++state.runId;
+  els.q.value = query;
+  els.q.blur(); // closes the iPhone keyboard
+  state.query = query;
+  state.items = [];
+  state.shown = 0;
+  state.nextPageToken = null;
+  clearList();
+  bumpStat('searches');
+  setView('results');
+  window.scrollTo(0, 0);
+
+  const cached = getCachedSearch(query.toLowerCase());
+  if (cached) {
+    state.items = cached.items;
+    state.nextPageToken = cached.nextPageToken;
+    if (!state.items.length) showMessage('No results.');
+    showMore();
+    return;
+  }
+  if (searchesLeft() === 0) { showMessage(quotaText()); return; }
+
+  showMessage('Searching…');
+  try {
+    const page = await fetchResults(query, null);
+    if (runId !== state.runId) return; // the user started another search meanwhile
+    state.items = page.items;
+    state.nextPageToken = page.nextPageToken;
+    putCachedSearch(query.toLowerCase(), state.items, state.nextPageToken);
+    showMessage(state.items.length ? '' : 'No results.');
+    renderCounters();
+    showMore();
+  } catch (err) {
+    if (runId === state.runId) showError(err);
+  }
+}
+
+// Shows the next PAGE_SIZE results. They come from the results already
+// fetched (free); only when those run out does it ask the API for the next
+// page, which costs one search.
+async function showMore() {
+  if (state.shown >= state.items.length && state.nextPageToken) {
+    if (searchesLeft() === 0) { showMessage(quotaText()); els.more.hidden = true; return; }
+    const runId = state.runId;
+    els.more.disabled = true;
+    els.more.textContent = 'Loading…';
+    try {
+      const page = await fetchResults(state.query, state.nextPageToken);
+      if (runId !== state.runId) return;
+      const seen = new Set(state.items.map((v) => v.id)); // pages can overlap
+      state.items.push(...page.items.filter((v) => !seen.has(v.id)));
+      state.nextPageToken = page.nextPageToken;
+      putCachedSearch(state.query.toLowerCase(), state.items, state.nextPageToken);
+      renderCounters();
+    } catch (err) {
+      if (runId === state.runId) showError(err);
+    } finally {
+      els.more.disabled = false;
+    }
+  }
+
+  const batch = state.items.slice(state.shown, state.shown + PAGE_SIZE);
+  for (const video of batch) els.list.append(renderItem(video));
+  state.shown += batch.length;
+  updateMoreButton();
+}
+
+function updateMoreButton() {
+  if (state.view !== 'results') { els.more.hidden = true; return; }
+  if (state.shown < state.items.length) {
+    els.more.textContent = 'Load more';
+    els.more.hidden = false;
+  } else if (state.nextPageToken) {
+    els.more.textContent = 'Load more (uses 1 search)';
+    els.more.hidden = false;
+  } else {
+    els.more.hidden = true;
+  }
+}
+
+function showLater() {
+  state.runId++;
+  state.query = '';
+  els.q.value = '';
+  clearList();
+  setView('later');
+  window.scrollTo(0, 0);
+  const saved = getLater();
+  if (!saved.length) showMessage(emptyLaterText);
+  for (const video of saved) els.list.append(renderItem(video, true));
+}
+
+// One row: thumbnail + title + channel (tap to play), and a +/✓ or × button.
+function renderItem(video, inLaterView = false) {
+  const li = el('li', 'item');
+
+  const main = el('button', 'item-main');
+  main.type = 'button';
+  main.addEventListener('click', () => openPlayer(video));
+
+  const thumb = el('span', 'thumb');
+  if (video.thumb) {
+    const img = el('img');
+    img.src = video.thumb;
+    img.alt = '';
+    img.loading = 'lazy';
+    thumb.append(img);
+  }
+  const duration = video.live ? 'LIVE' : formatDuration(video.seconds);
+  if (duration) thumb.append(el('span', 'duration', duration));
+
+  const meta = el('span', 'meta');
+  meta.append(el('span', 'title', video.title), el('span', 'channel', video.channel));
+  main.append(thumb, meta);
+
+  const btn = el('button', 'later-btn');
+  btn.type = 'button';
+  if (inLaterView) {
+    btn.innerHTML = ICONS.remove; // our own constant, not API text
+    btn.setAttribute('aria-label', 'Remove from watch later');
+    btn.addEventListener('click', () => {
+      removeLater(video.id);
+      li.remove();
+      renderCounters();
+      if (!getLater().length) showMessage(emptyLaterText);
+    });
+  } else {
+    const sync = () => {
+      const saved = isLater(video.id);
+      btn.innerHTML = saved ? ICONS.check : ICONS.plus;
+      btn.setAttribute('aria-pressed', String(saved));
+      btn.setAttribute('aria-label', saved ? 'Remove from watch later' : 'Save to watch later');
+    };
+    btn.addEventListener('click', () => {
+      if (isLater(video.id)) removeLater(video.id); else addLater(video);
+      sync();
+      renderCounters();
+    });
+    sync();
+  }
+
+  li.append(main, btn);
+  return li;
+}
+
+
+/* =====================================================================
+   Player
+   ===================================================================== */
+
+let player = null;        // YT.Player object, when YouTube's player API loaded
+let current = null;       // the video on screen
+let viewCounted = false;  // count each opened video once in "videos today"
+let ytApiPromise = null;
+
+// Loads YouTube's official IFrame Player API (once). It is only used to learn
+// when a video ends, so the player closes before YouTube's end screen, which
+// suggests more videos, can appear.
+function loadYouTubeApi() {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (!ytApiPromise) {
+    ytApiPromise = new Promise((resolve, reject) => {
+      window.onYouTubeIframeAPIReady = resolve; // YouTube's script calls this global when ready
+      const script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.onerror = () => { ytApiPromise = null; reject(new Error('player API failed to load')); };
+      document.head.append(script);
+    });
+  }
+  return ytApiPromise;
+}
+
+async function openPlayer(video) {
+  current = video;
+  viewCounted = false;
+  els.playerTitle.textContent = video.title;
+  els.playerChannel.textContent = video.channel;
+  syncSaveLaterButton();
+  els.player.hidden = false;
+  document.body.classList.add('playing');
+
+  const target = el('div');
+  els.frame.replaceChildren(target);
+  try {
+    await withTimeout(loadYouTubeApi(), 8000);
+    if (current !== video) return; // closed while the API was loading
+    // YT.Player replaces `target` with the player's <iframe>.
+    player = new YT.Player(target, {
+      host: 'https://www.youtube-nocookie.com',
+      videoId: video.id,
+      width: '100%',
+      height: '100%',
+      // rel=0: related videos only from the same channel (YouTube no longer allows "none").
+      // modestbranding is deprecated and ignored by YouTube; it's harmless.
+      // playsinline=1: play inside the page on iPhone instead of jumping to full screen.
+      playerVars: { rel: 0, modestbranding: 1, playsinline: 1, autoplay: 1 },
+      events: { onStateChange: onPlayerStateChange },
+    });
+  } catch {
+    // If the player API can't load, fall back to a plain embed. It plays fine,
+    // but the app can't tell when the video ends.
+    if (current !== video) return;
+    els.frame.replaceChildren(plainEmbed(video.id));
+    countView();
+  }
+}
+
+function plainEmbed(id) {
+  const f = el('iframe');
+  f.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?rel=0&modestbranding=1&playsinline=1&autoplay=1`;
+  f.title = 'Video player';
+  f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+  f.allowFullscreen = true;
+  f.referrerPolicy = 'strict-origin-when-cross-origin';
+  return f;
+}
+
+function onPlayerStateChange(event) {
+  if (event.data === YT.PlayerState.PLAYING) countView();
+  if (event.data === YT.PlayerState.ENDED) {
+    if (current) removeLater(current.id); // watched to the end: done with it
+    setTimeout(closePlayer, 0);           // let YouTube's handler finish before destroying its player
+  }
+}
+
+function countView() {
+  if (!viewCounted) {
+    viewCounted = true;
+    bumpStat('videos');
+  }
+}
+
+// Closing (or reaching the end) always goes back to the empty search box.
+function closePlayer() {
+  if (player) {
+    try { player.destroy(); } catch { /* already gone */ }
+    player = null;
+  }
+  els.frame.replaceChildren(); // removing the iframe stops playback
+  els.player.hidden = true;
+  document.body.classList.remove('playing');
+  current = null;
+  goHome();
+}
+
+function syncSaveLaterButton() {
+  const saved = current && isLater(current.id);
+  els.saveLater.textContent = saved ? '✓ In watch later' : '+ Watch later';
+}
+
+
+/* =====================================================================
+   Wiring
+   ===================================================================== */
+
+els.form.addEventListener('submit', (e) => {
+  e.preventDefault(); // stay on this page instead of reloading it
+  search(els.q.value);
+});
+els.clear.addEventListener('click', goHome);
+els.keyLink.addEventListener('click', () => {
+  state.editingKey = true;
+  els.keyInput.value = '';
+  renderCounters();
+  els.keyInput.focus();
+});
+els.keyForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  // Drop spaces and quotes that sneak in when copying the key from somewhere.
+  const key = els.keyInput.value.replace(/[\s'"]/g, '');
+  if (key) setApiKey(key); // saving an empty field just closes it and keeps the old key
+  els.keyInput.value = '';
+  els.keyInput.blur();
+  state.editingKey = false;
+  renderCounters();
+});
+els.more.addEventListener('click', showMore);
+els.openLater.addEventListener('click', showLater);
+els.footerLater.addEventListener('click', showLater);
+els.closePlayer.addEventListener('click', closePlayer);
+els.saveLater.addEventListener('click', () => {
+  if (!current) return;
+  if (isLater(current.id)) removeLater(current.id); else addLater(current);
+  syncSaveLaterButton();
+  renderCounters();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !els.player.hidden) closePlayer();
+});
+// When the app comes back to the foreground the day may have changed.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) renderCounters();
+});
+
+goHome();
+// On a computer, put the cursor in the box straight away. Not on a phone:
+// the keyboard would pop up and cover the counter.
+if (matchMedia('(pointer: fine)').matches) els.q.focus();
+</script>
+</body>
+</html>

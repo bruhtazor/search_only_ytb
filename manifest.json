@@ -1,0 +1,14 @@
+{
+  "name": "Search only",
+  "short_name": "Search",
+  "description": "Search-only YouTube client: no feed, no recommendations, no Shorts, no comments.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#161616",
+  "theme_color": "#161616",
+  "icons": [
+    { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
